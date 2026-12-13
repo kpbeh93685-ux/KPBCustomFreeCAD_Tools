@@ -1,37 +1,49 @@
 # KPB Custom FreeCAD Tools
 
-## About the Project
+**v0.1.0-alpha — experimental, AI-assisted software**
 
-This project is a collection of custom FreeCAD tools developed through AI-assisted programming, iterative design and practical experimentation.
+A collection of graphical tools for repetitive CAD operations, interlocking joints, adaptive mesh generation and geometric placement arrays. Designed around practical 3D-printing and fabrication workflows, with native FreeCAD solids and interactive previews.
 
-The primary objective is to simplify repetitive CAD operations and improve the modelling workflow through intuitive graphical interfaces, particularly for 3D printing and practical fabrication.
+The underlying concepts (honeycomb, grilles, interlocking joints and placement arrays) are established engineering and CAD techniques. This project makes no claim to invent them. Its focus is the integration, automation and graphical workflow.
 
-Many of the underlying design concepts, including honeycomb structures, mesh generation and interlocking joints, are well-established and may already exist in other FreeCAD macros, workbenches or CAD applications.
+## Development philosophy
 
-This project does not claim originality over these fundamental concepts. Instead, its focus is on integrating, automating and extending these capabilities within a convenient, unified graphical workflow.
+Reduce repetitive modelling, integrate convenient graphical workflows, retain source geometry where supported, and improve usability through practical testing.
 
-## Development Philosophy
+## Features
 
-- Reduce repetitive manual modelling.
-- Provide intuitive graphical interfaces.
-- Integrate tools directly into existing FreeCAD workbenches.
-- Support parametric and non-destructive modelling.
-- Improve practical usability through iterative testing.
+- **Adaptive Mesh:** six patterns; planar perforation, independent panels, existing-frame filling, and selection of a target opening while leaving other holes untouched.
+- **Cylindrical Mesh:** full and partial uniform hollow cylinders, with circumferential pitch adjustment.
+- **Multi-surface Mesh:** continuous patterns on convex prismatic side walls, including vertical chamfers and fillets; optional independently centred planar end caps.
+- **Interlock:** paired joints, body splits, spatial joints, orthogonal enclosure tools, surface-driven joints, inspection and experimental annular finger joints.
+- **Adaptive Placement Array:** place linked instances using geometric references and adjust instances in the graphical editor.
+
+## Installation
+
+Both folders under `Mod/` must be installed together. See [Installation](docs/INSTALLATION.md) and the [User guide](docs/USER_GUIDE.md).
+
+Current development environment: FreeCAD 26.3.0 on macOS (Apple Silicon). Windows and Linux compatibility of this combined snapshot has not been verified. Use a separate test document first.
+
+Activate **Part Design** and locate the **KPB Interlock** toolbar. The standalone **KPB Adaptive Mesh** workbench also provides mesh generation and planar mesh maintenance commands. The tools intentionally add a toolbar to Part Design; this is a manual-install distribution, not an approved FreeCAD Addon Manager listing.
+
+## Examples and testing
+
+[Example macro](examples/DemoShapes.FCMacro) creates synthetic test inputs, not private research models. [Smoke tests](tests/smoke_geometry.py) exercise selected native solid geometry operations; they are not comprehensive certification.
+
+See [Known limitations](docs/KNOWN_LIMITATIONS.md), [Changelog](CHANGELOG.md) and [Third-party dependencies](docs/THIRD_PARTY.md).
 
 ## Disclaimer
 
-This is an independent, experimental, AI-assisted software project. It is not officially affiliated with or endorsed by FreeCAD.
+This is an independent, experimental project developed through AI-assisted programming and iterative practical testing. It is not affiliated with or endorsed by FreeCAD.
 
-The software may contain bugs, geometric inaccuracies, compatibility issues or unexpected behaviour. Users are responsible for backing up their documents and independently validating generated geometries before fabrication or practical use.
+The software may contain bugs, geometric inaccuracies, compatibility issues and unexpected behaviour. Back up original documents. Independently inspect all generated geometry, dimensions, clearances, material strength and printability before fabrication. Never export stale or paused linked geometry without rebuilding and checking it.
 
-The software has not been certified for safety-critical, medical, structural or regulated engineering applications.
-
-The software is provided without warranty, subject to the accompanying licence and applicable law. No guarantee of continued maintenance, technical support or future compatibility is provided.
+The software is not certified for safety-critical, medical, load-bearing or other regulated applications. It provides no assurance of fitness for a particular purpose, and no commitment to ongoing maintenance or support. See the accompanying MIT License and applicable law.
 
 ## Acknowledgements
 
-Acknowledgement is extended to the FreeCAD developers, open-source community and contributors whose collective work makes projects such as this possible.
+Thanks to the FreeCAD, Open CASCADE, Qt/PySide and Coin3D/Pivy communities. Other macros and workbenches also implement related design concepts; this project does not claim exclusivity over those ideas.
 
 ## Licence
 
-Released under the MIT License. Any incorporated third-party components remain subject to their respective licences.
+MIT License; see [LICENSE](LICENSE). Dependencies retain their own licences.

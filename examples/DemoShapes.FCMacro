@@ -1,0 +1,25 @@
+# Creates synthetic demonstration inputs; does not overwrite existing documents.
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+V=App.Vector
+doc=App.newDocument("KPB_Demo")
+def add(name,shape,offset):
+    obj=doc.addObject("Part::Feature",name)
+    obj.Shape=shape
+    obj.Placement.Base=offset
+    return obj
+plate=add("PlanarPlate",Part.makeBox(60,40,3),V(0,0,0))
+frame=Part.makeBox(70,50,3).cut(Part.makeBox(60,40,3,V(5,5,0)))
+add("Frame",frame,V(85,0,0))
+tube=Part.makeCylinder(25,40).cut(Part.makeCylinder(22,40))
+add("Tube",tube,V(190,25,0))
+def rounded(w,h,L,R,o=V()):
+    b=Part.makeBox(w,h,L,o)
+    edges=[e for e in b.Edges if len(e.Vertexes)==2 and abs(abs((e.Vertexes[1].Point-e.Vertexes[0].Point).z)-L)<1e-5]
+    return b.makeFillet(R,edges)
+shell=rounded(50,40,45,3).cut(rounded(44,34,45,3,V(3,3,3))).removeSplitter()
+add("RoundedShell",shell,V(0,75,0))
+doc.recompute()
+Gui.activeDocument().activeView().viewAxonometric()
+Gui.activeDocument().activeView().fitAll()

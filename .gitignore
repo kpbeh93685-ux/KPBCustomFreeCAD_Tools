@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local CAD/project state
+.DS_Store
+*.FCStd1
+*.FCBak
+*.FCStd.bak
