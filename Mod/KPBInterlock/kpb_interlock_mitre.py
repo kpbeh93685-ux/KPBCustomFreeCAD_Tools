@@ -100,20 +100,21 @@ def raw_mitres(source,ts,parts,choices,settings=None,report=None):
     return parts
 
 def generate(source,ts,pitch,c,m,corner,settings,choices):
-    from kpb_interlock_surface import surface_joint,wall_core,nominal_shell,group_layout,group_result,same_group,external_additions
+    from kpb_interlock_surface import surface_joint,wall_core,nominal_shell,group_layout,group_result,same_group,external_additions,reinforcement,attach_internal,final_internal_report,protect_corner_bores
     keys=[k for k in KEYS if k in ts]
     if not settings.get("preserve_finished"):raise ValueError("Mitre requires Preserve finished geometry.")
     grouped=any(len(g)>1 for g in group_layout(keys,settings))
     if min(pitch,m)<=0 or min(c,corner)<0:raise ValueError("Invalid mitre settings.")
     core=wall_core(source) if settings.get("local_wall_envelope") else source
     nominal=nominal_shell(core,ts)
-    if core.cut(nominal).Volume>TOL:raise ValueError("Mitre with internal corner reinforcement is not supported yet.")
+    additions,added,removed=reinforcement(core,nominal,ts,c,settings)
+    shell=solid(core.common(nominal).removeSplitter())
     clean=dict(settings);clean.update(seam_geometry="Butt",bottom_seam="Butt",top_seam="Butt",groups={},local_wall_envelope=False)
     skip=set(choices)|{edge_id(a,b) for a,b in itertools.combinations(keys,2) if a[0]!=b[0] and same_group(a,b,settings)}
     clean["edges"]={k:v for k,v in settings.get("edges",{}).items() if k not in skip}
-    raw,info=surface_joint(core,ts,pitch,c,m,corner,clean,_mitre_skip=tuple(skip))
+    raw,info=surface_joint(shell,ts,pitch,c,m,corner,clean,_mitre_skip=tuple(skip))
     vertices={}
-    parts=raw_mitres(core,ts,dict(zip(info["keys"],raw)),choices,settings,vertices)
+    parts=raw_mitres(shell,ts,dict(zip(info["keys"],raw)),choices,settings,vertices)
     r=bounds(core);relief=float(settings.get("relief_radius",0.))
     if not math.isfinite(relief) or relief<0:raise ValueError("Invalid dogbone radius.")
     from kpb_interlock_compensation import options,mitre_cuts
@@ -182,7 +183,10 @@ def generate(source,ts,pitch,c,m,corner,settings,choices):
         info["adjustments"][eid]=rows;mitres[eid]={"geometry":mode,"angle_deg":45,"connectors":count,"depths":[x["depth"] for x in rows]}
         if radius:info.setdefault("convex_compensation",{})[eid]=[{"position":j+1,"mode":treatment,"size":radius} for j in range(count)]
         if relief:info["dogbones"][eid]=[{"position":j+1,"radius":relief,"corners":2} for j in range(count)]
-    out=[parts[k] for k in keys];validate_parts(core,out)
+    out=[attach_internal(parts[k],additions[k],k) if k in additions else parts[k] for k in keys]
+    out,records=protect_corner_bores(core,nominal,out,keys,ts,c,m,settings,pitch,corner)
+    validate_parts(core,out)
+    info["reinforcement"]=final_internal_report(core,nominal,out,keys,additions,added,removed,records)
     info["mitres"]=mitres;info["mitre_vertices"]=vertices
     if grouped:return group_result(source,out,info,ts,c,settings,external_core=core)
     out,reports=external_additions(source,core,out,keys)

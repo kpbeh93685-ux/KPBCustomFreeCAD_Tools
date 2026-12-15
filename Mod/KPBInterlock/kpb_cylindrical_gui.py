@@ -6,11 +6,9 @@ from PySide import QtWidgets,QtCore
 from kpb_wrapped_patterns import PATTERNS,HINTS
 from kpb_cylindrical_core import tube,mesh,interlock,CylFeature
 from kpb_mesh_core import source_shape,reference_shapes,MeshView
+from kpb_mesh_tasks import PreviewCache
+import kpb_mesh_tasks as tasks
 
-_active=None
-def release(*args):
-    global _active
-    _active=None
 
 def selected():
     records=Gui.Selection.getSelectionEx()
@@ -25,7 +23,7 @@ def selected():
 class Dialog(QtWidgets.QDialog):
     def __init__(self,source,name,kind):
         super().__init__(Gui.getMainWindow())
-        self.source=source;self.name=name;self.kind=kind;self.doc=source.Document
+        self.source=source;self.name=name;self.kind=kind;self.doc=source.Document;self.cache=PreviewCache();self._task=None;self.cleaned=False
         self.setWindowTitle("KPB Cylindrical "+("Mesh" if kind=="Mesh" else "Interlock")+" 0.2 — experimental")
         self.setWindowModality(QtCore.Qt.NonModal)
         self.resize(485,430)
@@ -69,6 +67,9 @@ class Dialog(QtWidgets.QDialog):
             hint("Nominal tangential clearance at mid-wall; axial tip clearance uses the same value.")
             number("MinimumWall","Minimum material",.8,.1,20.)
             hint("Reject joints that leave insufficient material. Geometry checks do not certify strength or printing tolerance.")
+        self.auto_update=QtWidgets.QCheckBox("Auto-update when source changes");self.auto_update.setChecked(kind!="Mesh");layout.addWidget(self.auto_update)
+        self.auto_update.setToolTip("Off: keep saved geometry during source edits.")
+        self.auto_update.setVisible(kind=="Mesh")
         self.status=QtWidgets.QLabel("Preview before creating. Original source is retained.");self.status.setWordWrap(True)
         layout.addWidget(self.status)
         for label,slot in (("Preview / validate",self.preview),("Clear preview",self.clear_preview)):
@@ -78,6 +79,15 @@ class Dialog(QtWidgets.QDialog):
         self.finished.connect(self.clear_preview)
         self.observer=Observer(self);App.addDocumentObserver(self.observer)
         self.finished.connect(self.remove_observer)
+    def cleanup(self,*args):
+        if self.cleaned:return
+        self.cleaned=True;self.cache.clear();self.clear_preview();self.remove_observer()
+    def invalidate_source(self,document_closed):
+        if self.cleaned or self.invalid:return
+        if not document_closed:self.clear_preview()
+        self.invalid=True
+        if self._task:self._task.source_invalidated()
+        else:QtCore.QTimer.singleShot(0,self.reject)
     def remove_observer(self,*args):
         try:App.removeDocumentObserver(self.observer)
         except Exception:pass
@@ -89,6 +99,8 @@ class Dialog(QtWidgets.QDialog):
     def settings(self):
         return {k:(w.currentText() if isinstance(w,QtWidgets.QComboBox) else w.value()) for k,w in self.fields.items()}
     def calculate(self):
+        return self.cache.calculate(self.source,[self.name],self.settings,self.calculate_uncached)
+    def calculate_uncached(self):
         f,s,_=self.resolve();v=self.settings()
         if self.kind=="Mesh":
             a,report=mesh(f,s,v["Pattern"],v["Opening"],v["WallWidth"],v["Rim"],v["SeamAngle"],v["Operation"])
@@ -124,45 +136,44 @@ class Dialog(QtWidgets.QDialog):
             result=[]
             for kind in kinds:
                 obj=self.doc.addObject("Part::FeaturePython","Cylindrical"+kind)
-                CylFeature(obj,self.source,self.name,kind,settings,result[0] if kind=="Upper" else None);MeshView(obj.ViewObject)
+                proxy=CylFeature(obj,self.source,self.name,kind,settings,result[0] if kind=="Upper" else None);MeshView(obj.ViewObject)
+                if kind!="Upper":obj.AutoUpdate=self.auto_update.isChecked()
+                if kind=="Mesh":proxy._prepared=self.cache.prepared(self.source,[self.name],(parts[0],report))
                 result.append(obj)
-            self.doc.recompute()
+            self.doc.recompute(result)
             if any(o.Shape.isNull() or not o.Shape.isValid() or not o.Status.startswith("Current") for o in result):
                 raise ValueError("Feature recompute failed.")
             self.doc.commitTransaction();started=False
-            self.accept();self.source.Visibility=False
+            self.cleanup();self.source.Visibility=False
             for i,o in enumerate(result):
                 o.Visibility=True;o.ViewObject.ShapeColor=[(.25,.65,.9),(.95,.65,.22)][i]
+            return True
         except Exception as e:
             if started:self.doc.abortTransaction()
             self.status.setText(str(e))
+            return False
 
 class Observer:
     def __init__(self,dialog):self.dialog=dialog
     def slotDeletedDocument(self,doc):
         try:
             if doc==self.dialog.doc:
-                self.dialog.invalid=True;self.dialog.reject()
+                self.dialog.invalidate_source(True)
         except Exception:pass
     def slotDeletedObject(self,obj):
         try:
             if obj==self.dialog.source:
-                self.dialog.clear_preview();self.dialog.invalid=True;self.dialog.reject()
+                self.dialog.invalidate_source(False)
         except Exception:pass
 
 def show(source,name,kind):
-    global _active
-    if _active is not None:
-        _active.raise_();_active.activateWindow();return
-    _active=Dialog(source,name,kind)
-    _active.finished.connect(release)
-    _active.setAttribute(QtCore.Qt.WA_DeleteOnClose,True)
-    _active.show()
+    if not tasks.idle():raise ValueError("Finish the active FreeCAD task first.")
+    tasks.show(Dialog(source,name,kind))
 
 class Command:
     def GetResources(self):
         return {"Pixmap":os.path.join(os.path.dirname(__file__),"cylinterlock.svg"),"MenuText":"Cylindrical interlock (experimental)","ToolTip":"Select an outer cylindrical face of a uniform hollow tube; split into two axial finger-jointed sections."}
-    def IsActive(self):return App.ActiveDocument is not None
+    def IsActive(self):return App.ActiveDocument is not None and tasks.idle()
     def Activated(self):
         try:
             source,name,_=selected();show(source,name,"Interlock")

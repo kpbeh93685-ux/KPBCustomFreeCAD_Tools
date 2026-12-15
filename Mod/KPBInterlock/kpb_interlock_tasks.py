@@ -1,4 +1,4 @@
-"""Nonmodal native FreeCAD task panels; legacy dialog widgets reused as content."""
+﻿"""Nonmodal native FreeCAD task panels; legacy dialog widgets reused as content."""
 import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtWidgets

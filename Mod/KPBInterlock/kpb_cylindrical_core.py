@@ -162,7 +162,8 @@ class CylFeature:
                 obj.Status="STALE — "+str(exc)
                 if obj.Shape.isNull():raise
             return
-        if not obj.AutoUpdate and not obj.Shape.isNull():
+        force=getattr(self,"_force_update",False);self._force_update=False
+        if not obj.AutoUpdate and not force and not obj.Shape.isNull():
             obj.Status="PAUSED — cached geometry retained.";return
         try:
             from kpb_mesh_core import source_shape,reference_shapes
@@ -170,7 +171,11 @@ class CylFeature:
             if not src or len(names)!=1:raise ValueError("Missing source face.")
             s=source_shape(src);f=reference_shapes(src,names)[0]
             if obj.Kind=="Mesh":
-                result,report=mesh(f,s,str(obj.Pattern),obj.Opening.Value,obj.WallWidth.Value,obj.Rim.Value,obj.SeamAngle.Value,str(obj.Operation))
+                from kpb_mesh_core import take_prepared
+                prepared=take_prepared(self,src,names)
+                if prepared is None:
+                    result,report=mesh(f,s,str(obj.Pattern),obj.Opening.Value,obj.WallWidth.Value,obj.Rim.Value,obj.SeamAngle.Value,str(obj.Operation))
+                else:result,report=prepared
             else:
                 a,b,report=interlock(f,s,obj.SplitPercent,obj.FingerCount,obj.Depth.Value,obj.Clearance.Value,obj.MinimumWall.Value)
                 result=a;obj.CompanionShape=b
@@ -180,7 +185,9 @@ class CylFeature:
             if obj.Shape.isNull():raise
     def onDocumentRestored(self,obj):
         if obj.Kind=="Mesh":
-            old=str(obj.Pattern);obj.Pattern=PATTERNS
-            obj.Pattern=old if old in PATTERNS else "Honeycomb"
+            old=str(obj.Pattern)
+            if list(obj.getEnumerationsOfProperty("Pattern"))!=list(PATTERNS):
+                obj.Pattern=PATTERNS
+                obj.Pattern=old if old in PATTERNS else "Honeycomb"
     def dumps(self):return None
     def loads(self,state):pass

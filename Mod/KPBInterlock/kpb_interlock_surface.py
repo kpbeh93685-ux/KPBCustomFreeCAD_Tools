@@ -182,10 +182,50 @@ def infer_walls(source,face,local=False):
     try:k,t=infer_wall(source,face,local);return {k:t}
     except ValueError:return transition_walls(source,face,local)
 
+class InternalFeatureError(ValueError):
+    """A specific cavity feature could not be assigned without guessing."""
+    def __init__(self,message,shape):
+        super().__init__(message)
+        self.shape=shape
+
+def contact_area(a,b):
+    """Actual shared face area; mere edge/vertex contact is not attachment."""
+    if not a.BoundBox.intersect(b.BoundBox):return 0.
+    return sum(f.common(g).Area for f in a.Faces for g in b.Faces
+               if f.BoundBox.intersect(g.BoundBox))
+
+def internal_report(additions,added,gap):
+    return {"source_mm3":added,"clearance_mm3":gap,
+            "retained_by_panel":{NAMES[KEYS.index(k)]:q.Volume for k,q in additions.items()}}
+
+def attach_internal(panel,feature,k):
+    try:
+        result=solid(panel.fuse(feature).removeSplitter())
+    except Exception as ex:
+        raise InternalFeatureError("Internal feature cannot remain connected to "+NAMES[KEYS.index(k)]+" after joint cuts. Adjust seam settings.",feature) from ex
+    if feature.cut(result).Volume>TOL:
+        raise InternalFeatureError("Internal feature was not fully retained on "+NAMES[KEYS.index(k)]+".",feature)
+    return result
+
+def corner_column_owners(feature,owners,areas,ts):
+    """Recognise a slender edge reinforcement by geometry and real contacts.
+    Two orthogonal longitudinal walls own it; small perpendicular end contacts
+    are lid interfaces. Never reclassify a wide web or opposite-wall bridge."""
+    bb=bounds(feature);lengths=[hi-lo for lo,hi in bb]
+    axis=max(range(3),key=lambda j:lengths[j])
+    transverse=[j for j in range(3) if j!=axis]
+    if lengths[axis]<3*max(lengths[j] for j in transverse):return None
+    sides=[k for k in owners if k[0]!=axis];ends=[k for k in owners if k[0]==axis]
+    if len(sides)!=2 or {k[0] for k in sides}!=set(transverse):return None
+    if any(lengths[k[0]]>2*ts[k]+1e-6 for k in sides):return None
+    if ends and min(areas[k] for k in sides)<3*max(areas[k] for k in ends):return None
+    return sides,ends
+
 def reinforcement(source,nominal,ts,c,settings):
-    """Partition only cavity additions near two orthogonal walls.
-    Signed distances are measured from the inner planes; bisector gaps
-    are physical normal clearances. Large ribs/bosses are not inferred."""
+    """Preserve wall-attached cavity solids and split local corner reinforcement.
+    Slender longitudinal corner columns may touch removable end panels.
+    Other multi-wall features outside corner zones require explicit grouping.
+    Ownership is measured from actual shared face area, never proximity alone."""
     extra=source.cut(nominal).removeSplitter()
     if extra.Volume<=TOL:return {},0.,0.
     r=bounds(source);keys=[k for k in KEYS if k in ts]
@@ -198,8 +238,34 @@ def reinforcement(source,nominal,ts,c,settings):
             lo,hi=rr[k[0]];d=min(ts[a],ts[b])*.5
             rr[k[0]]=(lo,min(hi,lo+d)) if k[1]<0 else (max(lo,hi-d),hi)
         q=box(rr);allowed=q if allowed is None else allowed.fuse(q)
-    if allowed is None or extra.cut(allowed).Volume>TOL:
-        raise ValueError("Additional material extends beyond supported internal corner zones. Select remaining walls or use a separate decomposition.")
+    # Use the actual clipped wall solids, not a nominal slab that may cover holes.
+    _,_,raw=partition(nominal,ts)
+    wall_material={k:raw[k].common(source).removeSplitter() for k in keys}
+    additions={};corners=[]
+    def allocate(k,q):
+        additions[k]=additions[k].fuse(q).removeSplitter() if k in additions else q
+    for n,feature in enumerate(extra.Solids,1):
+        if feature.Volume<=TOL:continue
+        areas={k:contact_area(feature,wall_material[k]) for k in keys}
+        owners=[k for k in keys if areas[k]>TOL]
+        if not owners:
+            raise InternalFeatureError("Internal feature %d (%.2f mm3) has no face attachment to a selected wall. Select remaining walls or check wall thickness."%(n,feature.Volume),feature)
+        if len(owners)==1:
+            allocate(owners[0],feature);continue
+        if all(same_group(owners[0],k,settings) for k in owners[1:]):
+            # Preserve entire feature in the explicitly common body group.
+            allocate(max(owners,key=lambda k:areas[k]),feature);continue
+        column=corner_column_owners(feature,owners,areas,ts)
+        if column:
+            sides,ends=column
+            corners.append((feature,sides,ends));continue
+        if allowed is not None and feature.cut(allowed).Volume<=TOL:
+            corners.append((feature,owners,[]));continue
+        raise InternalFeatureError("Internal feature %d (%.2f mm3) bridges %s. Group those walls into one body or separate the bridging feature."%(n,feature.Volume,", ".join(NAMES[KEYS.index(k)] for k in owners)),feature)
+    if not corners:
+        allocated=sum(q.Volume for q in additions.values())
+        if abs(allocated-extra.Volume)>max(TOL,extra.Volume*1e-8):raise ValueError("Internal feature allocation volume mismatch.")
+        return additions,extra.Volume,0.
     def halfspace(a,b,gap):
         # Clip a rectangle in two coordinates to distance(a)<=distance(b)-gap.
         i,j=a[0],b[0]
@@ -223,23 +289,219 @@ def reinforcement(source,nominal,ts,c,settings):
             p=[0.]*3;p[i]=x;p[j]=y;p[k]=r[k][0];vs.append(App.Vector(*p))
         vs.append(vs[0]);v=[0.]*3;v[k]=r[k][1]-r[k][0]
         return Part.Face(Part.makePolygon(vs)).extrude(App.Vector(*v))
-    additions={}
     overrides=settings.get("edges",{})
-    for a in keys:
-        q=extra.copy()
-        for b in keys:
-            if a==b:continue
-            aa,bb=sorted((a,b),key=KEYS.index)
-            clearance=0. if same_group(a,b,settings) else float(overrides.get(edge_id(aa,bb),{}).get("clearance",c))
-            if not math.isfinite(clearance) or clearance<0:raise ValueError("Invalid seam clearance.")
-            wedge=halfspace(a,b,clearance/math.sqrt(2) if a[0]!=b[0] else clearance)
-            if wedge is None:q=None;break
-            q=q.common(wedge)
-            if q.Volume<=TOL:q=None;break
-        if q is not None:additions[a]=q.removeSplitter()
+    def seam_gap(a,b):
+        aa,bb=sorted((a,b),key=KEYS.index)
+        gap=0. if same_group(a,b,settings) else float(overrides.get(edge_id(aa,bb),{}).get("clearance",c))
+        if not math.isfinite(gap) or gap<0:raise ValueError("Invalid seam clearance.")
+        return gap
+    for feature,owners,ends in corners:
+        corner_volume=0.
+        for a in owners:
+            q=feature.copy()
+            # End panels do not own long columns. Relieve only the two end
+            # interfaces, preserving the column's cross section and any bores.
+            if ends:
+                rr=list(r)
+                for b in ends:
+                    gap=seam_gap(a,b)
+                    if gap<=0.:continue
+                    ax,sg=b;lo,hi=rr[ax]
+                    rr[ax]=(max(lo,planes[b]+gap),hi) if sg<0 else (lo,min(hi,planes[b]-gap))
+                if any(hi-lo<=1e-7 for lo,hi in rr):raise InternalFeatureError("End clearance removes the corner column.",feature)
+                q=q.common(box(rr))
+            for b in owners:
+                if a==b:continue
+                clearance=seam_gap(a,b)
+                wedge=halfspace(a,b,clearance/math.sqrt(2) if a[0]!=b[0] else clearance)
+                if wedge is None:q=None;break
+                q=q.common(wedge)
+                if q.Volume<=TOL:q=None;break
+            if q is not None and q.Volume>TOL:
+                q=q.removeSplitter()
+                if contact_area(q,wall_material[a])<=TOL:
+                    raise InternalFeatureError("Split reinforcement has no remaining attachment to "+NAMES[KEYS.index(a)]+". Reduce clearance.",feature)
+                corner_volume+=q.Volume;allocate(a,q)
+        if corner_volume<=TOL:raise InternalFeatureError("Corner clearance removes all reinforcement.",feature)
     allocated=sum(q.Volume for q in additions.values())
-    if allocated<=TOL:raise ValueError("Corner clearance removes all reinforcement.")
-    return additions,extra.Volume,extra.Volume-allocated
+    if allocated<=TOL or allocated>extra.Volume+max(TOL,extra.Volume*1e-8):
+        raise ValueError("Invalid internal feature allocation volume.")
+    return additions,extra.Volume,max(0.,extra.Volume-allocated)
+
+def protect_corner_bores(source,nominal,parts,keys,ts,c,m,settings,pitch=15.,corner=0.):
+    """Create alternating, fully enclosed coaxial corner knuckles.
+    Both adjoining panels engage the same original screw bore along the axis.
+    Reassign only local corner material; retain the source void and exterior seam.
+    Final solid, interference and assembly checks still apply."""
+    r=bounds(source);extra=source.cut(nominal).removeSplitter()
+    if extra.Volume<=TOL:return parts,[]
+    parts=list(parts);records=[];seen=set()
+    planes={k:band(r,k,ts[k])[1 if k[1]<0 else 0] for k in keys}
+    def clearance(a,b):
+        aa,bb=sorted((a,b),key=KEYS.index)
+        return 0. if same_group(a,b,settings) else float(settings.get("edges",{}).get(edge_id(aa,bb),{}).get("clearance",c))
+    for face in source.Faces:
+        surf=face.Surface
+        if not isinstance(surf,Part.Cylinder):continue
+        axis=max(range(3),key=lambda j:abs(surf.Axis[j]))
+        if abs(surf.Axis[axis])<.999999:continue
+        trans=[j for j in range(3) if j!=axis]
+        center=surf.Center;rad=surf.Radius;guard=rad+m
+        token=(axis,round(center[trans[0]],6),round(center[trans[1]],6),round(rad,6))
+        if token in seen:continue
+        lo,hi=interior(r,axis,ts);fb=bounds(face)
+        if hi-lo<=2*m:continue
+        # Find the actual corner-column envelope, not a prescribed bore axis.
+        # A column must extend along the cavity and attach to both orthogonal
+        # side-wall inner planes. A bore can be anywhere inside its cross section.
+        candidates=[]
+        for q in extra.Solids:
+            bb=bounds(q)
+            if bb[axis][0]>lo+1e-5 or bb[axis][1]<hi-1e-5:continue
+            if not all(bb[j][0]-1e-5<=center[j]<=bb[j][1]+1e-5 for j in trans):continue
+            qside=[]
+            for j in trans:
+                hits=[k for k in keys if k[0]==j
+                      and abs(bb[j][0 if k[1]<0 else 1]-planes[k])<1e-5
+                      and bb[j][1]-bb[j][0]<=2*ts[k]+1e-5]
+                if len(hits)!=1:break
+                qside.append(hits[0])
+            if len(qside)==2:candidates.append((q,qside))
+        if not candidates:continue
+        if len(candidates)!=1:raise InternalFeatureError("Ambiguous corner column around screw bore.",candidates[0][0])
+        col,side=candidates[0]
+        # Confirm the concave cylindrical face actually belongs to the column
+        # region; the subsequent full void and annulus checks verify its geometry.
+        if fb[axis][0]>lo+1e-5 or fb[axis][1]<hi-1e-5:
+            # Accept split coaxial faces only if their combined axial intervals
+            # cover the cavity. A blind bore needs a different locking strategy.
+            ranges=[]
+            for other in source.Faces:
+                t=other.Surface
+                if not isinstance(t,Part.Cylinder):continue
+                if abs(t.Radius-rad)>1e-6 or abs(abs(t.Axis.dot(surf.Axis))-1)>1e-6:continue
+                if any(abs(t.Center[j]-center[j])>1e-5 for j in trans):continue
+                ranges.append(bounds(other)[axis])
+            stop=lo
+            for x,y in sorted(ranges):
+                if x>stop+1e-5:break
+                stop=max(stop,y)
+            if stop<hi-1e-5:
+                raise InternalFeatureError("Corner screw bore does not extend continuously through the column; cannot safely create two-sided screw knuckles.",col)
+        v=App.Vector(center);v[axis]=lo
+        direction=App.Vector();direction[axis]=1.
+        bore=Part.makeCylinder(rad,hi-lo,v,direction)
+        ring=Part.makeCylinder(guard,hi-lo,v,direction).cut(bore)
+        if source.common(bore).Volume>TOL:
+            # A convex cylindrical boss is not a screw hole. A concave
+            # cylindrical surface with an obstructed axis must fail explicitly.
+            u0,u1,v0,v1=face.ParameterRange
+            u=(u0+u1)/2.;v=(v0+v1)/2.
+            pt=face.valueAt(u,v);offset=pt-center;offset[axis]=0.
+            if face.normalAt(u,v).dot(offset)>0:continue
+            raise InternalFeatureError("Corner screw bore is obstructed within the column; cannot preserve a continuous locking axis.",col)
+        if ring.cut(source).Volume>max(TOL,ring.Volume*1e-7):
+            raise InternalFeatureError("Corner screw bore lacks the requested %.2f mm continuous ligament in the source."%m,col)
+        low,owner=sorted(side,key=KEYS.index)
+        cb=bounds(col);rr=list(r);rr[axis]=(lo,hi)
+        for j in trans:
+            rr[j]=(max(r[j][0],min(cb[j][0],center[j]-guard)),
+                   min(r[j][1],max(cb[j][1],center[j]+guard)))
+        if any((rr[k[0]][0]<=r[k[0]][0]+1e-6 if k[1]<0 else rr[k[0]][1]>=r[k[0]][1]-1e-6) for k in side):
+            raise InternalFeatureError("Screw bore reservation reaches an exterior wall; reduce minimum feature or change geometry.",col)
+        gap=clearance(low,owner)
+        if not math.isfinite(gap) or gap<0:raise ValueError("Invalid screw column clearance.")
+        # Use the existing seam pitch/count and finger width, including per-edge
+        # overrides. The intervening complementary knuckles own the same bore.
+        eid=edge_id(low,owner);spec=settings.get("edges",{}).get(eid,{})
+        p=float(spec.get("pitch",pitch))
+        if not math.isfinite(p) or p<=0:raise ValueError("Invalid screw interlock pitch.")
+        start,end=lo+m+gap+corner,hi-m-gap-corner
+        span=end-start
+        if span<=2*m+2*gap:raise InternalFeatureError("Insufficient length for two-sided screw interlock.",col)
+        count=int(spec.get("count",max(1,min(50,round(span/p)))))
+        if not 1<=count<=50:raise ValueError("Invalid screw interlock count.")
+        while count>1 and span/count<2*m+2*gap:
+            if "count" in spec:raise InternalFeatureError("Requested screw interlock count leaves insufficient ligament.",col)
+            count-=1
+        step=span/count;width=min(step*.5,step-2*gap-m)
+        if width<m:raise InternalFeatureError("Screw knuckle width is below minimum feature.",col)
+        intervals=[];pos=lo
+        if same_group(low,owner,settings):
+            intervals=[(owner,lo,hi)]
+        else:
+            for n in range(count):
+                mid=start+(n+.5)*step;a,b=mid-width/2,mid+width/2
+                intervals.extend([(owner,pos,a),(low,a,b)])
+                pos=b
+            intervals.append((owner,pos,hi))
+        # Retain all alternating annuli, with the requested physical gap at
+        # each axial boundary and the specified mating gap at the end panels.
+        zone=box(rr);add={k:[] for k in side};cuts={k:[zone] for k in side}
+        sections=[]
+        for idx,(k,a,b) in enumerate(intervals):
+            z0=a+gap/2 if idx>0 else a
+            z1=b-gap/2 if idx<len(intervals)-1 else b
+            for endkey in keys:
+                if endkey[0]!=axis:continue
+                g=clearance(k,endkey)
+                if not math.isfinite(g) or g<0:raise ValueError("Invalid bore end clearance.")
+                if endkey[1]<0:z0=max(z0,lo+g)
+                else:z1=min(z1,hi-g)
+            if z1-z0<m-1e-7:raise InternalFeatureError("Screw knuckle length is below minimum feature; increase pitch or reduce clearance.",col)
+            sub=list(rr);sub[axis]=(z0,z1)
+            retained=source.common(box(sub)).removeSplitter()
+            if retained.Volume<=TOL:raise InternalFeatureError("Empty screw knuckle.",col)
+            add[k].append(retained)
+            other=next(q for q in side if q!=k)
+            # Provide transverse mating clearance outside the reservation
+            # only where the opposite knuckle is present.
+            cutter=list(sub)
+            for j in trans:cutter[j]=(sub[j][0]-gap,sub[j][1]+gap)
+            cuts[other].append(box(cutter))
+            sections.append((k,z0,z1))
+        for k in side:
+            idx=keys.index(k)
+            base=parts[idx].cut(cuts[k]).removeSplitter()
+            if add[k]:base=base.fuse(add[k]).removeSplitter()
+            parts[idx]=solid(base)
+        # Verify every knuckle individually after allocation, not merely the
+        # union of the two panels; the screw must engage both bodies.
+        rows=[]
+        for k,z0,z1 in sections:
+            v[axis]=z0
+            hole=Part.makeCylinder(rad,z1-z0,v,direction)
+            guard_ring=Part.makeCylinder(guard,z1-z0,v,direction).cut(hole)
+            panel=parts[keys.index(k)]
+            if guard_ring.cut(panel).Volume>max(TOL,guard_ring.Volume*1e-7) or panel.common(hole).Volume>TOL:
+                raise InternalFeatureError("Screw bore is not fully enclosed in an alternating knuckle.",col)
+            rows.append({"owner":NAMES[KEYS.index(k)],"start_mm":z0,"end_mm":z1,"length_mm":z1-z0})
+        if not same_group(low,owner,settings) and len({k for k,z0,z1 in sections})!=2:
+            raise InternalFeatureError("Both panels must engage the screw bore.",col)
+        # End panels retain the original annulus wherever it was present.
+        for k in keys:
+            if k[0]!=axis:continue
+            a,b=band(r,k,ts[k]);v[axis]=a
+            h=Part.makeCylinder(rad,b-a,v,direction)
+            ring_end=Part.makeCylinder(guard,b-a,v,direction).cut(h)
+            if ring_end.cut(source).Volume<=max(TOL,ring_end.Volume*1e-7):
+                if ring_end.cut(parts[keys.index(k)]).Volume>max(TOL,ring_end.Volume*1e-7):
+                    raise InternalFeatureError("Lid screw bore intersects the selected seam geometry.",col)
+        records.append({"owners":[NAMES[KEYS.index(k)] for k in (low,owner)],"diameter_mm":2*rad,"ligament_mm":m,
+                        "length_mm":sum(x["length_mm"] for x in rows),"center_mm":[float(center[j]) for j in trans],
+                        "knuckles":rows})
+        seen.add(token)
+    return parts,records
+
+def final_internal_report(source,nominal,parts,keys,additions,added,gap,records):
+    result=internal_report(additions,added,gap)
+    if records:
+        extra=source.cut(nominal).removeSplitter()
+        volumes={NAMES[KEYS.index(k)]:q.common(extra).Volume for k,q in zip(keys,parts)}
+        result["retained_by_panel"]={k:v for k,v in volumes.items() if v>TOL}
+        result["clearance_mm3"]=max(0.,added-sum(volumes.values()))
+        result["protected_bores"]=records
+    return result
 
 def group_layout(keys,settings):
     assignment=settings.get("groups",{})
@@ -299,18 +561,20 @@ def group_result(source,parts,info,ts,c,settings,external_core=None):
     info["preview_vectors"]=[(0.,0.,0.) if k==motion[0][0] else tuple(norm(dict(motion)[k])) for k in reps]
     return parts,info
 
-def finished_partition(source,ts,c=.2,settings=None):
+def finished_partition(source,ts,c=.2,settings=None,m=.8,pitch=15.,corner=0.):
     settings=settings or {};core=wall_core(source) if settings.get("local_wall_envelope") else source
     nominal=nominal_shell(core,ts);r,keys,raw=partition(nominal,ts)
     adds,_,_=reinforcement(core,nominal,ts,c,settings)
     out={}
     for k in keys:
-        q=raw[k].common(core)
-        if k in adds:q=q.fuse(adds[k])
-        out[k]=solid(q.removeSplitter())
+        out[k]=solid(raw[k].common(core).removeSplitter())
     from kpb_interlock_mitre import selected,raw_mitres
     choices=selected(keys,settings)
     if choices:out=raw_mitres(core,ts,out,choices,settings)
+    for k in keys:
+        if k in adds:out[k]=attach_internal(out[k],adds[k],k)
+    protected,_=protect_corner_bores(core,nominal,[out[k] for k in keys],keys,ts,c,m,settings,pitch,corner)
+    out=dict(zip(keys,protected))
     layout=group_layout(keys,settings)
     if any(len(ks)>1 for ks in layout):
         pp=merge_groups(out,layout);keys=[ks[0] for ks in layout];out=dict(zip(keys,pp))
@@ -334,6 +598,14 @@ def witness_prism(domain,rr,axis,m):
         if within(domain,q):return True
     return False
 
+def intermediate_solid(shape):
+    # Full BRep validity is checked on each final panel. During connector
+    # construction only reject null/disconnected results; repeated global
+    # isValid() is quadratic on perforated panel faces.
+    if shape.isNull() or len(shape.Solids)!=1:
+        raise ValueError("Connector leaves a disconnected panel.")
+    return shape
+
 def screen_finished(source,tab,cut,root,support,donor,receiver,i,j,k,m,kind,rr):
     # Retain the earlier nominal axial-bore ligament rejection for rectangular
     # fingers, even if transverse bores split their cylindrical surface.
@@ -351,14 +623,14 @@ def screen_finished(source,tab,cut,root,support,donor,receiver,i,j,k,m,kind,rr):
             if not all(rr[a][0]<cyl.Center[a]<rr[a][1] for a in (i,j)):continue
             ligament=min(min(cyl.Center[a]-rr[a][0],rr[a][1]-cyl.Center[a])-cyl.Radius for a in (i,j))
             if ligament<m-1e-6:raise ValueError("Nominal bore ligament below minimum feature (%.3f mm)."%ligament)
-    actual=solid(tab.common(source).removeSplitter())
+    actual=intermediate_solid(tab.common(source).removeSplitter())
     transfer=actual.common(receiver)
     if transfer.Volume<=TOL:raise ValueError("Finished geometry removes the connector.")
-    if actual.cut(donor.fuse(receiver)).Volume>TOL:raise ValueError("Connector conflicts with another panel.")
-    combined=solid(donor.fuse(actual).removeSplitter())
+    if actual.Volume-transfer.Volume-actual.common(donor).Volume>TOL:raise ValueError("Connector conflicts with another panel.")
+    combined=intermediate_solid(donor.fuse(actual).removeSplitter())
     actual_cut=cut.common(receiver).removeSplitter()
     if transfer.cut(cut).Volume>TOL:raise ValueError("Nominal socket cannot contain connector.")
-    solid(receiver.cut(actual_cut).removeSplitter())
+    remaining=intermediate_solid(receiver.cut(actual_cut).removeSplitter())
     # Straight load-path witness across the root and into the entire connector.
     bb=actual.BoundBox; rb=root.BoundBox
     tr=[(bb.XMin,bb.XMax),(bb.YMin,bb.YMax),(bb.ZMin,bb.ZMax)]
@@ -380,7 +652,7 @@ def screen_finished(source,tab,cut,root,support,donor,receiver,i,j,k,m,kind,rr):
         r=list(rr);lo,hi=r[j];a=lo+(hi-lo-m)*f;r[j]=(a,a+m)
         if witness_prism(backing,r,j,m):found=True;break
     if not found:raise ValueError("No minimum-feature block in socket backing.")
-    return actual,actual_cut,{"retained_volume_fraction":actual.Volume/tab.Volume,"screen_mm":m}
+    return actual,actual_cut,{"retained_volume_fraction":actual.Volume/tab.Volume,"screen_mm":m},combined,remaining
 
 def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finished=None,_defer_groups=False,_mitre_skip=()):
     settings=settings or {}
@@ -419,17 +691,18 @@ def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finishe
         additions,added,gap=reinforcement(source,nominal,ts,c,settings)
         clean=dict(settings);clean["preserve_finished"]=False;clean["preserve_bores"]=False;clean["adaptive"]=False
         parts,info=surface_joint(nominal,ts,pitch,c,m,corner,clean,_finished=solid(source.common(nominal).removeSplitter()),_mitre_skip=_mitre_skip)
+        keys=info["keys"];records=[]
         if additions:
-            keys=info["keys"]
-            parts=[solid(q.fuse(additions[k]).removeSplitter()) if k in additions else q for k,q in zip(keys,parts)]
+            parts=[attach_internal(q,additions[k],k) if k in additions else q for k,q in zip(keys,parts)]
+            parts,records=protect_corner_bores(source,nominal,parts,keys,ts,c,m,settings,pitch,corner)
             validate_parts(source,parts)
             edges=[(a,b) for a,b in itertools.combinations(keys,2) if edge_id(a,b) in info["profiles"]]
             if not grouped and not _mitre_skip:
                 motion=assembly_directions(dict(zip(keys,parts)),keys,max(ts.values()),max([c]+[float(v.get("clearance",c)) for v in settings.get("edges",{}).values()]),source,edges)
-                if not motion:raise ValueError("Internal reinforcement blocks the sampled assembly path.")
+                if not motion:raise ValueError("Retained internal features block the sampled assembly path. Try grouping the obstructed walls or changing joint profiles.")
                 info["order"]=[NAMES[KEYS.index(a)] for a,d in motion]
                 info["directions"]=["fixed" if n==0 else ("+" if d[1]>0 else "-")+"XYZ"[d[0]] for n,(a,d) in enumerate(motion)]
-        info["reinforcement"]={"source_mm3":added,"clearance_mm3":gap}
+        info["reinforcement"]=final_internal_report(source,nominal,parts,keys,additions,added,gap,records)
         if grouped and not _defer_groups:return group_result(source,parts,info,ts,c,settings)
         return parts,info
     pitch,c,m,corner=map(float,(pitch,c,m,corner))
@@ -536,13 +809,14 @@ def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finishe
                 bore_records=[]
                 if preserve and kind=="Finger" and candidate_depth==0 and tab.cut(source).Volume>TOL:
                     tab,cut,root,support,bore_records=perforated_finger(source,raw[owner],tab,cut,root,support,rr,k,m)
-                if not within(parts[low],root) or not within(parts[owner],cut) or not within(parts[owner],support) or any(cut.common(q).Volume>TOL for q in protected[owner]):
+                if not within(parts[low],root) or not within(parts[owner],cut) or not within(parts[owner],support) or any(cut.BoundBox.intersect(q.BoundBox) and cut.common(q).Volume>TOL for q in protected[owner]):
                     raise ValueError("insufficient backing or conflicting joint")
                 # Never fill an existing opening, including on legacy full-depth fingers.
                 if tab.cut(source).Volume>TOL:raise ValueError("connector intersects a source opening")
-                if actual_parts is not None and settings.get("adapt_finished_depth") and kind=="Finger" and depth==0:
-                    screen_finished(_finished,tab,cut,root,support,actual_parts[low],actual_parts[owner],i,j,k,m,kind,rr)
-                return tab,cut,root,support,bore_records
+                screened=None
+                if actual_parts is not None:
+                    screened=screen_finished(_finished,tab,cut,root,support,actual_parts[low],actual_parts[owner],i,j,k,m,kind,rr)
+                return tab,cut,root,support,bore_records,screened
             chosen=None;reason=""
             allow=adaptive and depth==0 and not preserve
             try:chosen=candidate(centre,depth);actual_depth=depth;actual_mid=centre
@@ -573,9 +847,9 @@ def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finishe
                     except ValueError as ex:reason=str(ex)
             if chosen is None:
                 # Explicit depth/count/pattern assignments must not silently lose connectors.
-                if preserve or spec or default!="Finger":raise ValueError(eid+": "+kind+" connector "+str(n+1)+" cannot fit ("+reason+"). Adjust depth, count, or profile.")
+                if (actual_parts is not None and not (settings.get("adapt_finished_depth") and kind=="Finger" and depth==0)) or preserve or spec or default!="Finger":raise ValueError(eid+": "+kind+" connector "+str(n+1)+" cannot fit ("+reason+"). Adjust depth, count, or profile.")
                 skips+=1;omitted[eid].append(n+1);continue
-            tab,cut,root,support,bore_records=chosen
+            tab,cut,root,support,bore_records,screened=chosen
             if bore_records:perforations[eid].append({"position":n+1,"depth":ts[owner],"bores":bore_records})
             if actual_depth!=depth or abs(actual_mid-centre)>1e-8:
                 adjustments[eid].append({"position":n+1,"profile":kind,"depth":actual_depth or ts[owner],"shift":actual_mid-centre})
@@ -584,17 +858,15 @@ def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finishe
             if radius:compensation_reports.setdefault(eid,[]).append({"position":n+1,"mode":treatment,"size":radius})
             if kind!="Finger" or actual_depth>0 or radius:hybrid=True
             if actual_parts is not None:
-                rr=list(r);rr[i]=band(r,low,ts[low]);rr[j]=band(r,owner,ts[owner]);rr[k]=(actual_mid-width/2,actual_mid+width/2)
-                try:
-                    atab,acut,record=screen_finished(_finished,tab,cut,root,support,actual_parts[low],actual_parts[owner],i,j,k,m,kind,rr)
-                except ValueError as ex:raise ValueError(eid+": connector "+str(n+1)+": "+str(ex))
+                atab,acut,record,combined,remaining=screened
 
                 if record["retained_volume_fraction"]<1.-1e-7:
                     record["position"]=n+1;record["profile"]=kind
                     feature_reports.setdefault(eid,[]).append(record)
             parts[low]=parts[low].fuse(tab);parts[owner]=parts[owner].cut(cut)
             if actual_parts is not None:
-                for key in (low,owner):actual_parts[key]=solid(parts[key].common(_finished).removeSplitter())
+                actual_parts[low]=combined
+                actual_parts[owner]=remaining
             protected[low].append(root);protected[owner].append(support);used+=1;styles.append(kind)
         if used==0:raise ValueError(eid+": no supported connectors. Existing openings or minimum backing obstruct this seam; try a smaller depth or different profile.")
         actual_edges.append((low,owner));details[eid]=styles
@@ -625,6 +897,21 @@ def surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None,_finishe
         validate_parts(_finished,out)
     return out,{"keys":keys,"edges":reports,"skipped":skips,"order":[NAMES[KEYS.index(k)] for k in order],"directions":directions,"profiles":details,"adjustments":{k:v for k,v in adjustments.items() if v},"omitted":{k:v for k,v in omitted.items() if v},"perforations":{k:v for k,v in perforations.items() if v},"feature_clipping":feature_reports,"reinforcement":{},"dogbones":relief_reports,"convex_compensation":compensation_reports}
 
+_last_solution=None
+
+def cached_surface_joint(source,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None):
+    global _last_solution
+    key=(tuple(sorted(ts.items())),float(pitch),float(c),float(m),float(corner),json.dumps(settings or {},sort_keys=True))
+    if _last_solution is not None:
+        old,key0,parts,info=_last_solution
+        if key==key0 and source.isEqual(old):
+            import copy
+            return [q.copy() for q in parts],copy.deepcopy(info)
+    parts,info=surface_joint(source,ts,pitch,c,m,corner,settings)
+    import copy
+    _last_solution=(source,key,[q.copy() for q in parts],copy.deepcopy(info))
+    return parts,info
+
 def decode_settings(c):
     return json.loads(c.JointSettings) if "JointSettings" in c.PropertiesList and c.JointSettings else {}
 def decode(c):
@@ -635,7 +922,7 @@ class SurfaceConfig:
         if p in ("Source","WallIndices","WallThicknesses","Pitch","Clearance","MinFeature","CornerSetback","JointSettings"):self.parts=None
     def execute(self,c):
         self.parts=None
-        parts,info=surface_joint(c.Source.Shape,decode(c),c.Pitch.Value,c.Clearance.Value,c.MinFeature.Value,c.CornerSetback.Value,decode_settings(c))
+        parts,info=cached_surface_joint(c.Source.Shape,decode(c),c.Pitch.Value,c.Clearance.Value,c.MinFeature.Value,c.CornerSetback.Value,decode_settings(c))
         if "ComponentGroups" in c.PropertiesList and c.ComponentGroups:
             expected=info.get("groups",[[NAMES[KEYS.index(k)]] for k in info["keys"]])
             if json.loads(c.ComponentGroups)!=expected:raise ValueError("Body grouping is fixed after creation; recreate the assembly to change it.")
@@ -668,7 +955,7 @@ class SurfaceFeature:
     def loads(self,state):pass
 def create_surface(body,ts,pitch=15.,c=.2,m=.8,corner=0.,settings=None):
     if not body.isDerivedFrom("PartDesign::Body") or body.Tip is None or not body.getGlobalPlacement().isIdentity() or body.getParentGeoFeatureGroup() is not None:raise ValueError("Select a top-level Body with identity placement.")
-    src=body.Tip;parts,info=surface_joint(src.Shape,ts,pitch,c,m,corner,settings)
+    src=body.Tip;parts,info=cached_surface_joint(src.Shape,ts,pitch,c,m,corner,settings)
     d=body.Document;old=body.Visibility if App.GuiUp else None;d.openTransaction("KPB surface interlock")
     try:
         config=d.addObject("App::FeaturePython","SurfaceParameters");config.Label="Surface interlock parameters"

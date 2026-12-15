@@ -6,7 +6,7 @@ import Part
 from PySide import QtWidgets
 from kpb_interlock_gui import Preview,selected_bodies
 from kpb_interlock_selection import references
-from kpb_interlock_surface import infer_wall,partition,surface_joint,create_surface,band,interior,infer_walls,finished_partition,nominal_shell,transition_walls,wall_core,group_layout,same_group,group_names
+from kpb_interlock_surface import infer_wall,partition,cached_surface_joint,create_surface,band,interior,infer_walls,finished_partition,nominal_shell,transition_walls,wall_core,group_layout,same_group,group_names
 from kpb_interlock_enclosure import KEYS,NAMES,norm
 from kpb_interlock_profiles import STYLES,contacts,edge_id
 from kpb_interlock_tasks import show,idle
@@ -103,7 +103,7 @@ class SurfaceDialog(QtWidgets.QDialog):
     def values(self):
         return (*self.base_values(),{"default":self.global_style.currentText(),"seam_geometry":self.seam_geometry.currentText(),"bottom_seam":self.bottom_seam.currentText(),"top_seam":self.top_seam.currentText(),"edges":dict(self.edge_overrides),"adaptive":self.hole_mode.currentIndex()==2,"preserve_bores":self.hole_mode.currentIndex()==1,"preserve_finished":self.hole_mode.currentIndex()==0,"local_wall_envelope":self.hole_mode.currentIndex()==0,"adapt_finished_depth":self.hole_mode.currentIndex()==0,"relief_radius":self.relief_radius.value() if self.relief.isChecked() else 0.,"convex_treatment":self.convex_treatment.currentText(),"convex_radius":self.convex_radius.value(),"groups":{NAMES[KEYS.index(k)]:w.currentText() for k,w in self.groups.items()}})
     def partition_for_ui(self,source,ts):
-        if self.hole_mode.currentIndex()==0:return finished_partition(source,ts,self.clear.value(),self.values()[-1])
+        if self.hole_mode.currentIndex()==0:return finished_partition(source,ts,self.clear.value(),self.values()[-1],self.minwall.value(),self.pitch.value(),self.corner.value())
         return partition(source,ts)
     def detect_edges(self,*args):
         try:
@@ -248,7 +248,7 @@ class SurfaceDialog(QtWidgets.QDialog):
                 self.restore();self.body.Visibility=False
                 for k in keys:self.preview.mesh(raw[k],COLORS[KEYS.index(k)],App.Vector())
                 self.status.setText("%d connected body groups cover the original geometry. Select an interlock preview mode to check joints."%len(keys));return
-            parts,info=surface_joint(self.body.Tip.Shape,ts,p,c,m,corner,settings)
+            parts,info=cached_surface_joint(self.body.Tip.Shape,ts,p,c,m,corner,settings)
             self.cache=([raw[k] for k in keys],parts,info)
             if self.viewmode.currentIndex()==0:self.viewmode.setCurrentIndex(3)
             self.redraw()
@@ -263,13 +263,22 @@ class SurfaceDialog(QtWidgets.QDialog):
             if info["feature_clipping"]:
                 self.status.setText(self.status.text()+"\nPreserved features on "+str(sum(len(v) for v in info["feature_clipping"].values()))+" connectors. Local material-path screen passed; strength not certified.")
             if info["reinforcement"].get("source_mm3",0)>0:
-                self.status.setText(self.status.text()+"\nInternal reinforcement: %.2f mm3; clearance removed %.2f mm3."%(info["reinforcement"]["source_mm3"],info["reinforcement"]["clearance_mm3"]))
+                self.status.setText(self.status.text()+"\nInternal features: %.2f mm3; corner clearance removed %.2f mm3."%(info["reinforcement"]["source_mm3"],info["reinforcement"]["clearance_mm3"]))
+            if info["reinforcement"].get("protected_bores"):
+                self.status.setText(self.status.text()+"\nInterlocking screw axes (both panels): "+str(len(info["reinforcement"]["protected_bores"])))
+            if info["reinforcement"].get("retained_by_panel"):
+                self.status.setText(self.status.text()+"\nInternal features retained: "+", ".join("%s %.2f mm3"%(k,v) for k,v in info["reinforcement"]["retained_by_panel"].items()))
             if info.get("external_features"):
                 self.status.setText(self.status.text()+"\nAttached external features retained: "+", ".join("%s %.2f mm3"%(k,v) for k,v in info["external_features"].items()))
             if info.get("convex_compensation"):self.status.setText(self.status.text()+"\nConvex "+self.convex_treatment.currentText().lower()+": %.2f mm; %d connectors."%(self.convex_radius.value(),sum(len(v) for v in info["convex_compensation"].values())))
             if info.get("dogbones"):self.status.setText(self.status.text()+"\nDogbone relief: %d socket corners at radius %.2f mm."%(sum(2*len(v) for v in info["dogbones"].values()),self.relief_radius.value()))
             if info["omitted"]:self.status.setText(self.status.text()+"\nOmitted positions: "+str(info["omitted"]))
-        except Exception as e:self.restore();self.cache=None;self.status.setText("Preview: "+str(e))
+        except Exception as e:
+            self.restore();self.cache=None;self.status.setText("Preview: "+str(e))
+            if getattr(e,"shape",None) is not None:
+                self.body.Visibility=False
+                self.preview.mesh(e.shape,(.95,.15,.12),App.Vector())
+                self.status.setText(self.status.text()+"\nProblem feature isolated in red. Restore original view to return.")
 class SurfaceCommand:
     def GetResources(self):
         return {"Pixmap":os.path.join(os.path.dirname(__file__),"surface.svg"),"MenuText":"Automatic Interlock - select walls","ToolTip":"Select large panel faces; automatically infer wall thickness and create interlocking panels"}

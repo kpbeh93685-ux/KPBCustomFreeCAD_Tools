@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.1-alpha — 2026-12-15
+
+- Adaptive placement: expanded reference-driven object arrays, instance controls and native Part Design point/rotated feature patterns.
+- Interlock: infer individual wall thicknesses; retain wall-attached internal geometry; decompose longitudinal corner reinforcements.
+- Screw-locked corners: preserve alternating full cylindrical bores on both adjoining panels, including offset through-bores within supported corner columns. Validate the retained bore ligament, interference and sampled assembly order.
+- Interlock performance: reuse validated geometry and avoid repeated full-solid operations where possible.
+- Planar, multi-surface and cylindrical mesh: native Tasks host, preview reuse, targeted recompute, optional automatic updates (off by default for new meshes), and manual rebuild.
+- Documentation and synthetic regression tests updated. GUI and platform coverage remains incomplete.
+
 ## v0.1.0-alpha — initial combined release candidate
 
 - Planar Adaptive Mesh 0.3.0, including frame target selection and recompute/maintenance controls.

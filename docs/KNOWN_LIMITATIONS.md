@@ -10,5 +10,8 @@
 - Seam compensation can adjust nominal circumferential dimensions; large adjustments may be rejected.
 - Local inner-corner web widths can differ from exterior nominal widths.
 - Interlock styles have geometry-specific restrictions; snap hooks and cylindrical joints are experimental. Clearance and sampled path checks do not guarantee real assembly or strength.
-- Large meshes may be slow or hit candidate/cutter limits.
+- Large meshes and interlocks may still be slow or hit candidate/cutter limits. The first calculation remains synchronous. Native task-panel appearance and lifecycle have limited in-app coverage.
+- Corner screw locks recognise supported full-length columns with axial through-bores. Blind bores, arbitrary bridging supports and some nonstandard geometry are unsupported; inspect bore ownership and assembly before printing. Geometry checks do not certify screw strength or thread engagement.
+- Native feature-pattern workflows depend on the FreeCAD Part Design PointPattern API and supported feature history. Cross-version compatibility has not been established.
+- New mesh features default to manual updates; paused geometry must be explicitly rebuilt and checked before export. Existing features keep their saved update setting.
 - The Part Design toolbar is an intentional integration. This project has not been submitted to or approved by the official Addon Manager index.

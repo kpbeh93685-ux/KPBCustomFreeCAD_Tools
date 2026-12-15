@@ -439,12 +439,17 @@ class StripFeature:
                 obj.addProperty("App::PropertyLength",k,"End caps");setattr(obj,k,default)
         if "CapRotation" not in obj.PropertiesList:obj.addProperty("App::PropertyAngle","CapRotation","End caps")
     def execute(self,obj):
-        if not obj.AutoUpdate and not obj.Shape.isNull():obj.Status="PAUSED — cached geometry retained.";return
+        force=getattr(self,"_force_update",False);self._force_update=False
+        if not obj.AutoUpdate and not force and not obj.Shape.isNull():obj.Status="PAUSED — cached geometry retained.";return
         try:
             src,names=obj.References
             if not src or len(names)<2:raise ValueError("Missing wall references.")
             s=source_shape(src);faces=reference_shapes(src,names)
-            result,report=generate(faces,s,obj.Opening.Value,obj.WallWidth.Value,obj.Rim.Value,obj.Thickness.Value,obj.CornerRib.Value,str(obj.Pattern),obj.PhasePercent,obj.MinFragment.Value,obj.FollowThickness,obj.IncludeTop,obj.IncludeBottom,obj.CapRim.Value,obj.CapThickness.Value,obj.CapRotation.Value)
+            from kpb_mesh_core import take_prepared
+            prepared=take_prepared(self,src,names)
+            if prepared is None:
+                result,report=generate(faces,s,obj.Opening.Value,obj.WallWidth.Value,obj.Rim.Value,obj.Thickness.Value,obj.CornerRib.Value,str(obj.Pattern),obj.PhasePercent,obj.MinFragment.Value,obj.FollowThickness,obj.IncludeTop,obj.IncludeBottom,obj.CapRim.Value,obj.CapThickness.Value,obj.CapRotation.Value)
+            else:result,report=prepared
             base=result.Placement
             delta=obj.Placement.multiply(obj.GeneratedPlacement.inverse()) if obj.HasGeneratedPlacement else App.Placement()
             result.Placement=delta.multiply(base);obj.Shape=result;obj.GeneratedPlacement=base;obj.HasGeneratedPlacement=True
@@ -455,7 +460,8 @@ class StripFeature:
     def onDocumentRestored(self,obj):
         self.add_caps(obj)
         old=str(obj.Pattern)
-        obj.Pattern=PATTERNS
-        obj.Pattern=old if old in PATTERNS else "Honeycomb"
+        if list(obj.getEnumerationsOfProperty("Pattern"))!=list(PATTERNS):
+            obj.Pattern=PATTERNS
+            obj.Pattern=old if old in PATTERNS else "Honeycomb"
     def dumps(self):return None
     def loads(self,state):pass

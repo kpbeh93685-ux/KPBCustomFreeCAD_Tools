@@ -27,7 +27,7 @@ For a planar frame with several holes, select the face and choose the target ope
 | Minimum fragment | Area filter: value squared, not a minimum printable ligament width. |
 | Reverse direction | Switch the extrusion direction. |
 
-Use the Data properties for parametric changes. Check UpdateStatus/Report before export. Planar mesh maintenance commands in the standalone workbench support rebuild, reassignment and freezing an independent copy. Cached stale geometry is not necessarily current.
+The generator opens in the native Tasks panel. Preview validates the geometry; OK reuses it if the source and settings are unchanged. Auto-update when source changes is off by default for new meshes. Existing objects retain their saved AutoUpdate value. With AutoUpdate disabled, edit the source and use Rebuild selected mesh before export. Rebuild and Create independent mesh copy support the planar, multi-surface and cylindrical mesh types; reference reassignment remains planar-only. Check UpdateStatus/Report or Status before exporting. Cached paused or stale geometry is not necessarily current.
 
 ## Cylindrical mesh
 
@@ -61,11 +61,15 @@ Start with copies of simple compatible bodies. Use the command's selection instr
 - Corner compensation / dogbone relief: local relief options where supported.
 - Joint style: finger, corner finger, sliding dovetail, tongue and groove or experimental snap hook where offered.
 
+For supported orthogonal enclosures, the wall thickness field is a fallback: broad inner faces may establish a different thickness for each panel. Wall-attached additions remain with their owning panel. Full-length corner columns containing recognised axial through-bores can become alternating closed knuckles on both adjacent walls. The original diameter and axis are retained, including offset bores. Inspect the exploded preview for the reported interlocking screw axes and verify actual screw engagement. An uninterrupted internal mitre is not expected around these knuckles. Blind bores and arbitrary bridging supports are not covered by this workflow.
+
 Cylindrical interlock requires a complete uniform hollow cylinder without additional bosses or caps. Split position is an axial percentage; fingers are distributed around the circumference. Clearance is nominal at the mid-wall; both parts update from the lower section driver. Inspect fit and assembly path.
 
 ## Adaptive Placement Array
 
 Select/capture a source and its reference, then add target references using the docked editor. Use the provided mode and position hints to control orientation, spacing and per-instance adjustments. Preview and check all linked instances before creating the array. Retain the source and check reference validity when editing it.
+
+For native feature patterns, select compatible Part Design features in one Body, capture reference locations and inspect the preview. Native point patterns and supported rotated feature chains use FreeCAD features rather than creating arbitrary copies of the entire solid. Check the resulting Body tip, location groups and excluded targets. Do not assume every dress-up or reference arrangement is supported.
 
 ## Practical checks
 

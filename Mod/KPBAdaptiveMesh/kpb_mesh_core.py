@@ -123,8 +123,9 @@ def ranked_openings(face):
 
 def face_openings(shapes,source):
     if not any(q.ShapeType=="Face" for q in shapes):return []
-    f,_,_,_=resolve(shapes,source)
-    return ranked_openings(f)
+    faces=[q for q in shapes if q.ShapeType=="Face"]
+    if len(faces)!=1:raise ValueError("Select one planar face.")
+    planar(faces[0]);return ranked_openings(faces[0])
 
 def opening_reference(shapes,source,opening_index=0):
     """Use an inner loop rather than the surrounding planar material face."""
@@ -258,7 +259,7 @@ def geometry(face,direction,depth,source=None,pattern="Honeycomb",opening=8.,wal
         r=opening/2
         return polygon([p(x-r,y-r),p(x+r,y-r),p(x+r,y+r),p(x-r,y+r)])
     boundary=Part.makeCompound(face.Wires)
-    cutters=[];count=0;area=0.
+    cutters=[];count=0;area=0.;ib=inner.BoundBox
     for j in range(jmin,jmax+1):
         for i in range(imin,imax+1):
             x=i*dx+shift;y=j*dy
@@ -270,7 +271,7 @@ def geometry(face,direction,depth,source=None,pattern="Honeycomb",opening=8.,wal
                 h=hole(x,y,flip)
                 # Planar boxes have zero extent along one axis. Floating-point
                 # roundoff on ellipses/rotated planes can defeat exact intersection.
-                hb,ib=h.BoundBox,inner.BoundBox
+                hb=h.BoundBox
                 if any(getattr(hb,a+"Max")<getattr(ib,a+"Min")-1e-5 or getattr(ib,a+"Max")<getattr(hb,a+"Min")-1e-5 for a in ("X","Y","Z")):continue
                 clipped=h.common(inner)
                 if clipped.isNull() or clipped.Area<EPS: continue
@@ -339,6 +340,20 @@ def reference_shapes(source,names):
         result.append(world_shape(source,q))
     return result
 
+def source_stamp(source):
+    return (source.Document.Name,source.Name,source.Shape,parent_transform(source))
+
+def same_stamp(a,b):
+    return a is not None and b is not None and a[:2]==b[:2] and a[3]==b[3] and a[2].isEqual(b[2])
+
+def take_prepared(proxy,source,names):
+    prepared=getattr(proxy,"_prepared",None);proxy._prepared=None
+    if prepared is not None:
+        stamp,refs,result=prepared
+        if tuple(names)==refs and same_stamp(stamp,source_stamp(source)):
+            return result
+    return None
+
 def get_refs(obj):
     source,names=obj.References
     if source is None or not names: raise ValueError("Missing source selection.")
@@ -366,9 +381,9 @@ def exact_face_recovery(source,solid,obj,previous):
     for q in solid.Faces:
         if not isinstance(q.Surface,Part.Plane):continue
         try:
-            f,d,t,point=resolve_mode([q],solid,str(obj.OutputMode),obj.TargetOpeningIndex)
-            sig=reference_signature(source,[q],f)
+            sig=reference_signature(source,[q],q)
             if all(abs(a-b)<max(1e-5,abs(a)*1e-7) for a,b in zip(previous["face"],sig["face"])) and all(abs(a-b)<1e-5 for a,b in zip(previous["normal"],sig["normal"])):
+                f,d,t,point=resolve_mode([q],solid,str(obj.OutputMode),obj.TargetOpeningIndex)
                 matches.append(([q],f,d,t,point))
         except Exception:continue
     if len(matches)!=1:raise ValueError("Reference changed or is ambiguous; use Reassign mesh references.")
@@ -442,7 +457,10 @@ class MeshFeature:
             if obj.FollowSelectedThickness:
                 if t<=EPS:raise ValueError("Cannot detect thickness; disable FollowSelectedThickness and set Thickness manually.")
                 depth=t
-            result,stats=geometry(f,d,depth,solid,str(obj.Pattern),obj.Opening.Value,obj.WallWidth.Value,obj.Perimeter.Value,obj.Rotation.Value,str(obj.Centre),str(obj.Phase),str(obj.BoundaryTreatment),obj.MinFragment.Value,str(obj.OutputMode),point,obj.ReverseDirection)
+            prepared=take_prepared(self,source,names)
+            if prepared is None:
+                result,stats=geometry(f,d,depth,solid,str(obj.Pattern),obj.Opening.Value,obj.WallWidth.Value,obj.Perimeter.Value,obj.Rotation.Value,str(obj.Centre),str(obj.Phase),str(obj.BoundaryTreatment),obj.MinFragment.Value,str(obj.OutputMode),point,obj.ReverseDirection)
+            else:result,stats=prepared
             # Assignment of a Shape resets Placement in FreeCAD. Preserve any
             # user transform relative to the previously generated geometry.
             delta=obj.Placement.multiply(obj.GeneratedPlacement.inverse()) if obj.HasGeneratedPlacement else App.Placement()

@@ -4,6 +4,8 @@ import FreeCADGui as Gui
 from PySide import QtWidgets, QtCore
 from pivy import coin
 from kpb_mesh_core import *
+from kpb_mesh_tasks import PreviewCache
+import kpb_mesh_tasks as tasks
 
 class Preview:
     def __init__(self):
@@ -19,7 +21,7 @@ class Preview:
             if self.graph.findChild(self.root)>=0:self.graph.removeChild(self.root)
     def draw(self,shape):
         self.clear()
-        vertices,triangles=shape.tessellate(.12)
+        vertices,triangles=shape.tessellate(.30)
         pick=coin.SoPickStyle();pick.style=coin.SoPickStyle.UNPICKABLE
         mat=coin.SoMaterial();mat.diffuseColor.setValue(.25,.68,.83)
         coords=coin.SoCoordinate3();coords.point.setValues(0,len(vertices),[tuple(v) for v in vertices])
@@ -37,7 +39,7 @@ def capture():
 class Dialog(QtWidgets.QDialog):
     def __init__(self,source,names,shapes):
         super().__init__(Gui.getMainWindow())
-        self.source=source;self.names=names;self.shapes=shapes
+        self.source=source;self.names=names;self.shapes=shapes;self.cache=PreviewCache();self._task=None
         solid=source_shape(source)
         default_mode=2 if likely_frame(shapes,solid) else (0 if solid.Solids else 1)
         self.face,self.direction,depth,self.point=resolve_mode(shapes,solid,MODES[default_mode])
@@ -113,6 +115,8 @@ class Dialog(QtWidgets.QDialog):
         hint("MinFragment","Suppress openings smaller than this value squared. For example, 1 mm means discard holes below 1 mm². This is not a minimum wall-width check.")
         w=QtWidgets.QCheckBox("Reverse extrusion direction");self.inputs["ReverseDirection"]=w;form.addRow(w);w.toggled.connect(self.invalidate)
         hint("ReverseDirection","Extrude towards the opposite side of the selected plane. Use if the preview extends away from the desired frame.")
+        self.auto_update=QtWidgets.QCheckBox("Auto-update when source changes");self.auto_update.setChecked(False);form.addRow(self.auto_update)
+        hint("AutoUpdate","Off: keep the saved mesh during editing. Use Rebuild selected mesh before export.")
         self.status=QtWidgets.QLabel("Click Preview to check the geometry before creating it.")
         self.status.setWordWrap(True);outer.addWidget(self.status)
         tips={"Opening":"Clear opening: hexagon across flats; square/triangle side; circle diameter; slot width.",
@@ -217,6 +221,8 @@ class Dialog(QtWidgets.QDialog):
             except Exception:pass
             self.hidden=False
     def calculate(self):
+        return self.cache.calculate(self.source,self.names,self.settings,self.calculate_uncached)
+    def calculate_uncached(self):
         solid=self.refresh_reference()
         s=self.settings()
         if s["FollowSelectedThickness"]:
@@ -235,7 +241,7 @@ class Dialog(QtWidgets.QDialog):
         except Exception as e:self.status.setText(str(e))
     def cleanup(self,*args):
         if self.cleaned:return
-        self.cleaned=True
+        self.cleaned=True;self.cache.clear()
         try:App.removeDocumentObserver(self.observer)
         except Exception:pass
         if not self.invalid_source:
@@ -249,32 +255,36 @@ class Dialog(QtWidgets.QDialog):
             try:self.preview.close()
             except Exception:pass
         self.invalid_source=True
-        QtCore.QTimer.singleShot(0,self.reject)
+        if self._task:self._task.source_invalidated()
+        else:QtCore.QTimer.singleShot(0,self.reject)
     def create(self):
         doc=None
         started=False
         try:
-            self.calculate()
+            result=self.calculate();prepared=self.cache.prepared(self.source,self.names,result)
+            self.invalidate()
             doc=App.getDocument(self.doc_name)
             s=self.settings();depth=s.pop("Thickness")
             doc.openTransaction("Create adaptive mesh");started=True
             obj=doc.addObject("Part::FeaturePython","AdaptiveMesh")
-            MeshFeature(obj,self.source,self.names,depth,s);MeshView(obj.ViewObject)
-            doc.recompute()
-            if obj.Shape.isNull() or not obj.Shape.isValid():raise ValueError(obj.Report)
+            proxy=MeshFeature(obj,self.source,self.names,depth,s);MeshView(obj.ViewObject)
+            obj.AutoUpdate=self.auto_update.isChecked();proxy._prepared=prepared
+            doc.recompute([obj])
+            if obj.Shape.isNull() or not obj.Shape.isValid() or not obj.UpdateStatus.startswith("Current"):raise ValueError(obj.Report)
             doc.commitTransaction();started=False
             self.cleanup()
-            self.accept()
             if s["OutputMode"]!=FRAME_MODES[1]:self.source.Visibility=False
             else:self.source.Visibility=True
             obj.Visibility=True
             Gui.Selection.clearSelection()
             Gui.Selection.addSelection(obj)
+            return True
         except Exception as e:
             try:
                 if started:doc.abortTransaction()
             except Exception:pass
             self.status.setText(str(e))
+            return False
 
 class DocumentObserver:
     def __init__(self,dialog):self.dialog=dialog
@@ -285,20 +295,14 @@ class DocumentObserver:
             if obj==self.dialog.source:self.dialog.source_invalidated()
         except Exception:pass
 
-_dialog=None
-def clear_dialog(*args):
-    global _dialog
-    _dialog=None
 
 class Command:
     def GetResources(self):
         return {"Pixmap":os.path.join(os.path.dirname(__file__),"mesh.svg"),"MenuText":"Generate adaptive mesh","ToolTip":"Select one planar or cylindrical face, a closed planar edge loop, or adjacent rectangular wall faces for a continuous mesh."}
-    def IsActive(self):return App.ActiveDocument is not None
+    def IsActive(self):return App.ActiveDocument is not None and tasks.idle()
     def Activated(self):
-        global _dialog
         try:
-            if _dialog is not None:
-                _dialog.raise_();_dialog.activateWindow();return
+            if not tasks.idle():raise ValueError("Finish the active FreeCAD task first.")
             source,names,shapes=capture()
             if len(shapes)>1 and all(isinstance(q,Part.Face) for q in shapes):
                 from kpb_multisurface_gui import show
@@ -307,14 +311,14 @@ class Command:
                 from kpb_cylindrical_gui import show
                 show(source,names[0],"Mesh");return
             dlg=Dialog(source,names,shapes)
-            _dialog=dlg
-            dlg.setAttribute(QtCore.Qt.WA_DeleteOnClose,True)
-            dlg.finished.connect(clear_dialog)
-            dlg.show()
+            tasks.show(dlg)
         except Exception as e:QtWidgets.QMessageBox.warning(Gui.getMainWindow(),"KPB Adaptive Mesh",str(e))
 
 def selected_mesh():
-    matches=[o for o in Gui.Selection.getSelection() if isinstance(getattr(o,"Proxy",None),MeshFeature)]
+    def is_mesh(o):
+        q=getattr(o,"Proxy",None)
+        return isinstance(q,MeshFeature) or type(q).__name__=="StripFeature" and type(q).__module__=="kpb_multisurface_core" or type(q).__name__=="CylFeature" and type(q).__module__=="kpb_cylindrical_core" and getattr(o,"Kind","")=="Mesh"
+    matches=[o for o in Gui.Selection.getSelection() if is_mesh(o)]
     if len(matches)!=1:raise ValueError("Select exactly one AdaptiveMesh object.")
     return matches[0]
 
@@ -324,15 +328,16 @@ class MaintenanceCommand:
         labels={"rebuild":"Rebuild selected mesh","reassign":"Reassign mesh references","freeze":"Create independent mesh copy"}
         tips={"rebuild":"Recompute once, even with AutoUpdate disabled.","reassign":"Select the mesh plus a new source face/edge loop (Cmd/Ctrl-click). Select the intended opening rank in the mesh properties before rebuilding.","freeze":"Make a standalone nonparametric copy of a current mesh."}
         return {"Pixmap":os.path.join(os.path.dirname(__file__),"mesh.svg"),"MenuText":labels[self.action],"ToolTip":tips[self.action]}
-    def IsActive(self):return App.ActiveDocument is not None
+    def IsActive(self):return App.ActiveDocument is not None and tasks.idle()
     def Activated(self):
         doc=None;started=False
         try:
-            if _dialog is not None:raise ValueError("Close the mesh generator dialog first.")
+            if not tasks.idle():raise ValueError("Finish the active FreeCAD task first.")
             obj=selected_mesh();doc=obj.Document;proxy=obj.Proxy
-            proxy.add_controls(obj)
+            if isinstance(proxy,MeshFeature):proxy.add_controls(obj)
+            def status():return str(obj.UpdateStatus if "UpdateStatus" in obj.PropertiesList else obj.Status)
             if self.action=="freeze":
-                if not str(obj.UpdateStatus).startswith("Current") or obj.Shape.isNull():
+                if not status().startswith("Current") or obj.Shape.isNull():
                     raise ValueError("Rebuild the mesh successfully before making an independent copy.")
                 doc.openTransaction("Freeze adaptive mesh");started=True
                 copy=doc.addObject("Part::Feature","FrozenAdaptiveMesh")
@@ -343,6 +348,7 @@ class MaintenanceCommand:
                 Gui.Selection.clearSelection();Gui.Selection.addSelection(copy)
                 return
             if self.action=="reassign":
+                if not isinstance(proxy,MeshFeature):raise ValueError("Reference reassignment supports planar meshes only.")
                 selected=[s for s in Gui.Selection.getSelectionEx() if s.Object!=obj and s.SubElementNames]
                 if len(selected)!=1:raise ValueError("Cmd/Ctrl-select one mesh and the new source face or loop.")
                 source=selected[0].Object;names=list(selected[0].SubElementNames)
@@ -361,9 +367,9 @@ class MaintenanceCommand:
                 obj.References=(source,names);obj.TargetOpeningIndex=index;obj.ReferenceSignature=""
             else:
                 doc.openTransaction("Rebuild adaptive mesh");started=True
-            proxy._force_update=True;obj.touch();doc.recompute()
-            if not str(obj.UpdateStatus).startswith("Current"):
-                message=str(obj.UpdateStatus)
+            proxy._force_update=True;obj.touch();doc.recompute([obj])
+            if not status().startswith("Current"):
+                message=status()
                 if self.action=="reassign":
                     doc.abortTransaction();started=False
                 else:

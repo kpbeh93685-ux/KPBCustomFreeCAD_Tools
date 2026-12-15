@@ -17,13 +17,47 @@ def finished_enclosure_args(t,pitch,clearance,minwall,mode,corner,inward,relief_
     return ({k:t for k in keys},pitch,clearance,minwall,corner,
             {"preserve_finished":True,"local_wall_envelope":True,"adapt_finished_depth":True,"default":"Finger","relief_radius":relief_radius,"seam_geometry":seam_geometry,"bottom_seam":bottom_seam,"top_seam":top_seam,"convex_treatment":convex_treatment,"convex_radius":convex_radius,"groups":{n:("B" if n=="Top" else "A") for n in NAMES} if mode==GROUPED_TOP else {}})
 
+def infer_panel_thicknesses(source,ts):
+    """Measure each broad inward wall plane; the UI thickness is a fallback.
+    Local tabs, slots and bosses are not broad enough to set wall thickness."""
+    import Part
+    from kpb_interlock_geometry import bounds
+    from kpb_interlock_surface import wall_envelope
+    r=wall_envelope(source);result=dict(ts)
+    for k,nominal in ts.items():
+        axis,sg=k;extreme=r[axis][0 if sg<0 else 1]
+        tang=[j for j in range(3) if j!=axis]
+        area=(r[tang[0]][1]-r[tang[0]][0])*(r[tang[1]][1]-r[tang[1]][0])
+        candidates=[]
+        for f in source.Faces:
+            if not isinstance(f.Surface,Part.Plane) or f.normalAt(0,0)[axis]*sg>-.999999:continue
+            t=(extreme-f.CenterOfMass[axis])*sg
+            if t<.1 or t>=.5*(r[axis][1]-r[axis][0]):continue
+            br=bounds(f)
+            if f.Area<.4*area or any(br[j][1]-br[j][0]<.7*(r[j][1]-r[j][0]) for j in tang):continue
+            candidates.append((f.Area,t))
+        if candidates:
+            candidates.sort(reverse=True)
+            best,t=candidates[0]
+            if any(a>=.85*best and abs(v-t)>.02 for a,v in candidates[1:]):
+                raise ValueError("Ambiguous broad inner wall planes on "+NAMES[KEYS.index(k)]+". Use Automatic Interlock to select the wall explicitly.")
+            result[k]=round(t,8)
+    return result
+
+def resolved_enclosure_args(source,*args):
+    ts,pitch,c,m,corner,settings=finished_enclosure_args(*args)
+    return infer_panel_thicknesses(source,ts),pitch,c,m,corner,settings
+
 def finished_enclosure(source,*args):
-    from kpb_interlock_surface import surface_joint
-    return surface_joint(source,*finished_enclosure_args(*args))
+    from kpb_interlock_surface import cached_surface_joint
+    resolved=resolved_enclosure_args(source,*args)
+    parts,info=cached_surface_joint(source,*resolved)
+    info["wall_thicknesses"]={NAMES[KEYS.index(k)]:t for k,t in resolved[0].items()}
+    return parts,info
 
 def create_finished_enclosure(body,*args):
     from kpb_interlock_surface import create_surface
-    return create_surface(body,*finished_enclosure_args(*args))
+    return create_surface(body,*resolved_enclosure_args(body.Tip.Shape,*args))
 
 class EnclosureConfig:
     def __init__(self,c):
@@ -134,7 +168,7 @@ if App.GuiUp:
             def mm(lo,hi,value):
                 x=QtWidgets.QDoubleSpinBox(); x.setRange(lo,hi); x.setDecimals(3); x.setValue(value); x.setSuffix(" mm"); return x
             self.wall=mm(.4,100,infer_thickness(wall_core(body.Tip.Shape))); self.pitch=mm(1,1000,15); self.clear=mm(0,5,.2); self.minwall=mm(.1,20,.8)
-            for name,w in (("Wall thickness (inferred)",self.wall),("Nominal finger pitch",self.pitch),("Clearance per mating side",self.clear),("Minimum feature",self.minwall)):form.addRow(name,w)
+            for name,w in (("Wall thickness (fallback)",self.wall),("Nominal finger pitch",self.pitch),("Clearance per mating side",self.clear),("Minimum feature",self.minwall)):form.addRow(name,w)
             self.corner=mm(0,100,0); self.inward=mm(0,5,.2)
             self.link_clearance=QtWidgets.QCheckBox("Match side clearance"); self.link_clearance.setChecked(True)
             self.inward.setEnabled(False)
@@ -195,6 +229,12 @@ if App.GuiUp:
                     direction=App.Vector(*info["preview_vectors"][i]) if "preview_vectors" in info else norm(KEYS[i])
                     self.preview.mesh(s,colors[i],direction*spread)
                 self.status.setText("%d panels; %d jointed edges; %d fingers; %d skipped candidates. Sampled sequence: %s"%(len(parts),len(info["edges"]),sum(x[2] for x in info["edges"]),info["skipped"]," -> ".join(info["order"])))
+                if info.get("wall_thicknesses"):
+                    self.status.setText(self.status.text()+"\nMeasured wall thicknesses: "+", ".join("%s %.2f mm"%(k,v) for k,v in info["wall_thicknesses"].items()))
+                if info.get("reinforcement",{}).get("protected_bores"):
+                    self.status.setText(self.status.text()+"\nInterlocking screw axes (both panels): "+str(len(info["reinforcement"]["protected_bores"])))
+                if info.get("reinforcement",{}).get("retained_by_panel"):
+                    self.status.setText(self.status.text()+"\nInternal features retained: "+", ".join("%s %.2f mm3"%(k,v) for k,v in info["reinforcement"]["retained_by_panel"].items()))
                 if info.get("mitres"):
                     v=info.get("mitre_vertices",{})
                     self.status.setText(self.status.text()+"\n45 degree seams: %d; coordinated vertices: %d; mixed butt transitions: %d."%(len(info["mitres"]),v.get("coordinated",0),v.get("mixed_legacy",0)))
@@ -202,7 +242,12 @@ if App.GuiUp:
                 if info.get("dogbones"):self.status.setText(self.status.text()+"\nDogbone relief: %d socket corners."%sum(2*len(v) for v in info["dogbones"].values()))
                 if info.get("adjustments"):
                     self.status.setText(self.status.text()+"\nAdaptive depths: "+ "; ".join(k+": "+", ".join("#%d %.2f mm"%(a["position"],a["depth"]) for a in v) for k,v in info["adjustments"].items()))
-            except Exception as e:self.restore(); self.status.setText("Preview failed: "+str(e))
+            except Exception as e:
+                self.restore(); self.status.setText("Preview failed: "+str(e))
+                if getattr(e,"shape",None) is not None:
+                    self.body.Visibility=False
+                    self.preview.mesh(e.shape,(.95,.15,.12),App.Vector())
+                    self.status.setText(self.status.text()+"\nProblem feature isolated in red. Restore original view to return.")
         def accept_checked(self):
             try:self.calc(); self.accept()
             except Exception as e:self.status.setText(str(e))

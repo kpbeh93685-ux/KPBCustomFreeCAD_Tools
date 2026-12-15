@@ -1,4 +1,4 @@
-"""Extended joint geometry. All coordinates in mm, axis-aligned top-level bodies."""
+﻿"""Extended joint geometry. All coordinates in mm, axis-aligned top-level bodies."""
 import FreeCAD as App
 import Part, math
 TOL=1e-5

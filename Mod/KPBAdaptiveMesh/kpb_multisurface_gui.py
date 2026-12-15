@@ -6,8 +6,9 @@ from kpb_wrapped_patterns import PATTERNS,HINTS
 from kpb_multisurface_core import strip,generate,StripFeature,classify_selection
 from kpb_mesh_core import source_shape,reference_shapes,MeshView
 from kpb_mesh_gui import Preview
+from kpb_mesh_tasks import PreviewCache
+import kpb_mesh_tasks as tasks
 
-_active=None
 
 class Observer:
     def __init__(self,dialog):self.dialog=dialog
@@ -21,7 +22,7 @@ class Observer:
 class Dialog(QtWidgets.QDialog):
     def __init__(self,source,names,faces):
         super().__init__(Gui.getMainWindow())
-        self.source=source;self.names=names;self.doc_name=source.Document.Name
+        self.source=source;self.names=names;self.doc_name=source.Document.Name;self.cache=PreviewCache();self._task=None
         self.invalid=False;self.cleaned=False;self.hidden=False
         self.saved=source.Visibility
         indices,top,bottom,data,ambiguous=classify_selection(faces,source_shape(source))
@@ -82,6 +83,8 @@ class Dialog(QtWidgets.QDialog):
         num("CapRotation","End pattern rotation",0,-180,180,"°")
         hint("Rotate both end patterns within their own planes.")
         hint("Supported: adjacent planar walls, chamfers and convex cylindrical fillets of matching height. Select the transition faces too. Rounded corners need matching inner arcs and consistent nominal planar wall thickness. Inner and outer radii may differ or be equal; local corner thickness can vary. Existing holes are not supported in this mode.")
+        self.auto_update=QtWidgets.QCheckBox("Auto-update when source changes");self.auto_update.setChecked(False);form.addRow(self.auto_update)
+        hint("Off: keep the saved mesh while editing. Use Rebuild selected mesh before export.")
         self.status=QtWidgets.QLabel("Orbit, pan and zoom normally. Click Preview before creating.");self.status.setWordWrap(True);outer.addWidget(self.status)
         for name,slot in (("Preview / validate",self.show_preview),("Clear preview / show original",self.clear_preview)):
             w=QtWidgets.QPushButton(name);w.clicked.connect(slot);outer.addWidget(w)
@@ -95,6 +98,8 @@ class Dialog(QtWidgets.QDialog):
         if self.invalid or App.ActiveDocument is None or App.ActiveDocument.Name!=self.doc_name:raise ValueError("Return to the source document.")
         return reference_shapes(self.source,self.names),source_shape(self.source)
     def calculate(self):
+        return self.cache.calculate(self.source,self.names,self.settings,self.calculate_uncached)
+    def calculate_uncached(self):
         f,s=self.resolve();v=self.settings()
         return generate(f,s,v["Opening"],v["WallWidth"],v["Rim"],v["Thickness"],v["CornerRib"],v["Pattern"],v["PhasePercent"],v["MinFragment"],v["FollowThickness"],v["IncludeTop"],v["IncludeBottom"],v["CapRim"],v["CapThickness"],v["CapRotation"])
     def clear_preview(self,*args):
@@ -113,37 +118,33 @@ class Dialog(QtWidgets.QDialog):
     def invalidate_source(self,document_closed):
         if not document_closed:self.clear_preview()
         self.invalid=True
-        self.reject()
+        if self._task:self._task.source_invalidated()
+        else:QtCore.QTimer.singleShot(0,self.reject)
     def cleanup(self,*args):
         if self.cleaned:return
-        self.cleaned=True
+        self.cleaned=True;self.cache.clear()
         if not self.invalid:self.clear_preview();self.preview.close()
         try:App.removeDocumentObserver(self.observer)
         except Exception:pass
     def create(self):
         doc=None;started=False
         try:
-            self.clear_preview();self.calculate()
+            self.clear_preview();result=self.calculate();prepared=self.cache.prepared(self.source,self.names,result)
             doc=self.source.Document;doc.openTransaction("Create continuous wall mesh");started=True
             obj=doc.addObject("Part::FeaturePython","MultiSurfaceMesh")
-            StripFeature(obj,self.source,self.names,self.settings());MeshView(obj.ViewObject)
-            doc.recompute()
+            proxy=StripFeature(obj,self.source,self.names,self.settings());MeshView(obj.ViewObject)
+            obj.AutoUpdate=self.auto_update.isChecked();proxy._prepared=prepared
+            doc.recompute([obj])
             if obj.Shape.isNull() or not obj.Shape.isValid() or not obj.Status.startswith("Current"):raise ValueError(obj.Status)
             doc.commitTransaction();started=False
-            self.accept();self.source.Visibility=False;obj.Visibility=True
+            self.cleanup();self.source.Visibility=False;obj.Visibility=True
             Gui.Selection.clearSelection();Gui.Selection.addSelection(obj)
+            return True
         except Exception as e:
             if started:doc.abortTransaction()
             self.status.setText(str(e))
-
-def release(*args):
-    global _active
-    _active=None
+            return False
 
 def show(source,names,faces):
-    global _active
-    if _active is not None:
-        _active.raise_();_active.activateWindow();return
-    _active=Dialog(source,names,faces)
-    _active.setAttribute(QtCore.Qt.WA_DeleteOnClose,True)
-    _active.finished.connect(release);_active.show()
+    if not tasks.idle():raise ValueError("Finish the active FreeCAD task first.")
+    tasks.show(Dialog(source,names,faces))

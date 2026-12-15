@@ -1,8 +1,8 @@
 # KPB Custom FreeCAD Tools
 
-**v0.1.0-alpha — experimental, AI-assisted software**
+**v0.1.1-alpha — experimental, AI-assisted software**
 
-A collection of graphical tools for repetitive CAD operations, interlocking joints, adaptive mesh generation and geometric placement arrays. Designed around practical 3D-printing and fabrication workflows, with native FreeCAD solids and interactive previews.
+A collection of graphical tools for repetitive CAD operations, interlocking joints, adaptive mesh generation and geometric placement arrays and native Part Design feature patterns. Designed around practical 3D-printing and fabrication workflows, with native FreeCAD solids and interactive previews.
 
 The underlying concepts (honeycomb, grilles, interlocking joints and placement arrays) are established engineering and CAD techniques. This project makes no claim to invent them. Its focus is the integration, automation and graphical workflow.
 
@@ -12,11 +12,11 @@ Reduce repetitive modelling, integrate convenient graphical workflows, retain so
 
 ## Features
 
-- **Adaptive Mesh:** six patterns; planar perforation, independent panels, existing-frame filling, and selection of a target opening while leaving other holes untouched.
+- **Adaptive Mesh:** six patterns; planar perforation, independent panels, existing-frame filling, and selection of a target opening while leaving other holes untouched. Native Tasks panel, validated preview reuse and optional on-demand rebuilding.
 - **Cylindrical Mesh:** full and partial uniform hollow cylinders, with circumferential pitch adjustment.
 - **Multi-surface Mesh:** continuous patterns on convex prismatic side walls, including vertical chamfers and fillets; optional independently centred planar end caps.
-- **Interlock:** paired joints, body splits, spatial joints, orthogonal enclosure tools, surface-driven joints, inspection and experimental annular finger joints.
-- **Adaptive Placement Array:** place linked instances using geometric references and adjust instances in the graphical editor.
+- **Interlock:** paired joints, body splits, spatial joints, orthogonal enclosure tools, surface-driven joints, inspection and experimental annular finger joints; independently inferred wall thicknesses, internal feature retention and alternating enclosed corner screw bores (including offset axes).
+- **Adaptive Placement Array:** place linked instances using geometric references and adjust instances in the graphical editor. Native feature patterns support reference-driven locations, grouped exclusions and per-location rotations within supported Part Design workflows.
 
 ## Installation
 
@@ -24,11 +24,11 @@ Both folders under `Mod/` must be installed together. See [Installation](docs/IN
 
 Current development environment: FreeCAD 26.3.0 on macOS (Apple Silicon). Windows and Linux compatibility of this combined snapshot has not been verified. Use a separate test document first.
 
-Activate **Part Design** and locate the **KPB Interlock** toolbar. The standalone **KPB Adaptive Mesh** workbench also provides mesh generation and planar mesh maintenance commands. The tools intentionally add a toolbar to Part Design; this is a manual-install distribution, not an approved FreeCAD Addon Manager listing.
+Activate **Part Design** and locate the **KPB Interlock** toolbar. The standalone **KPB Adaptive Mesh** workbench also provides mesh generation and mesh maintenance commands. The tools intentionally add a toolbar to Part Design; this is a manual-install distribution, not an approved FreeCAD Addon Manager listing.
 
 ## Examples and testing
 
-[Example macro](examples/DemoShapes.FCMacro) creates synthetic test inputs, not private research models. [Smoke tests](tests/smoke_geometry.py) exercise selected native solid geometry operations; they are not comprehensive certification.
+[Example macro](examples/DemoShapes.FCMacro) creates synthetic test inputs, not private research models. [Smoke tests](tests/smoke_geometry.py) and [regression tests](tests/regression_tools.py) exercise selected native solid geometry operations; they are not comprehensive certification.
 
 See [Known limitations](docs/KNOWN_LIMITATIONS.md), [Changelog](CHANGELOG.md) and [Third-party dependencies](docs/THIRD_PARTY.md).
 
